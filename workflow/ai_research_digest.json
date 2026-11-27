@@ -1,0 +1,165 @@
+{
+  "name": "AI research digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        800,
+        32
+      ],
+      "id": "a8a98df4-9551-482d-af63-e27017699ec7",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 22 sources. Add a source = add one line here. Never add a source node.\n// Buckets: general AI (10), model labs (2), practical (2), governance (3), healthcare (5)\nconst feeds = [\n  { name: 'MIT Technology Review', url: 'https://www.technologyreview.com/feed/' },\n  { name: 'VentureBeat AI', url: 'https://venturebeat.com/category/ai/feed/' },\n  { name: 'The Verge AI', url: 'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml' },\n  { name: 'TechCrunch AI', url: 'https://techcrunch.com/category/artificial-intelligence/feed/' },\n  { name: 'Wired AI', url: 'https://www.wired.com/feed/tag/ai/latest/rss' },\n  { name: 'Fast Company AI', url: 'https://www.fastcompany.com/section/artificial-intelligence/rss' },\n  { name: 'AI Business', url: 'https://aibusiness.com/rss.xml' },\n  { name: 'Ars Technica AI', url: 'https://arstechnica.com/ai/feed/' },\n  { name: 'The Decoder', url: 'https://the-decoder.com/feed/' },\n  { name: 'ZDNet AI', url: 'https://www.zdnet.com/topic/artificial-intelligence/rss.xml' },\n  { name: 'OpenAI', url: 'https://openai.com/news/rss.xml' },\n  { name: 'Google AI Blog', url: 'https://blog.google/technology/ai/rss/' },\n  { name: 'One Useful Thing', url: 'https://www.oneusefulthing.org/feed' },\n  { name: 'Simon Willison', url: 'https://simonwillison.net/atom/everything/' },\n  { name: 'AI Snake Oil', url: 'https://www.aisnakeoil.com/feed' },\n  { name: 'Platformer', url: 'https://www.platformer.news/rss/' },\n  { name: 'Import AI', url: 'https://importai.substack.com/feed' },\n  { name: 'Fierce Healthcare', url: 'https://www.fiercehealthcare.com/rss/xml' },\n  { name: 'Beckers Hospital Review', url: 'https://www.beckershospitalreview.com/feed/' },\n  { name: 'Healthcare Dive', url: 'https://www.healthcaredive.com/feeds/news/' },\n  { name: 'STAT News', url: 'https://www.statnews.com/category/health-tech/feed/' },\n  { name: 'MedCity News', url: 'https://medcitynews.com/feed/' },\n];\n\n// Feeds vary far more than the RSS spec suggests. These helpers tolerate:\n// <title type=\"html\">, CDATA, Atom <entry> vs RSS <item>, <link href> vs <link>,\n// and non-RFC822 dates like Fierce's \"Jul 10, 2026 11:00am\".\nconst strip = (s) => (s || '')\n  .replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1')\n  .replace(/<[^>]*>/g, '')\n  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n  .replace(/&quot;/g, '\"').replace(/&#8217;|&#x2019;/g, \"'\").replace(/&nbsp;/g, ' ')\n  .trim();\n\nconst tag = (item, names) => {\n  for (const n of names) {\n    const m = item.match(new RegExp('<' + n + '[^>]*>([\\\\s\\\\S]*?)</' + n + '>', 'i'));\n    if (m && strip(m[1])) return strip(m[1]);\n  }\n  return '';\n};\n\nconst getLink = (item) => {\n  let m = item.match(/<link[^>]*rel=[\"']alternate[\"'][^>]*href=[\"']([^\"']+)[\"']/i);\n  if (m) return m[1].trim();\n  m = item.match(/<link>([\\s\\S]*?)<\\/link>/i);\n  if (m && strip(m[1])) return strip(m[1]);\n  m = item.match(/<link[^>]*href=[\"']([^\"']+)[\"']/i);\n  return m ? m[1].trim() : '';\n};\n\nconst parseDate = (raw) => {\n  if (!raw) return null;\n  const s = raw.trim();\n  let d = new Date(s);\n  if (!isNaN(d.getTime())) return d;\n  d = new Date(s.replace(/(\\d)\\s*(am|pm)\\b/i, '$1 $2').toUpperCase());\n  if (!isNaN(d.getTime())) return d;\n  const m = s.match(/([A-Z][a-z]{2}\\s+\\d{1,2},?\\s+\\d{4})/);\n  if (m) { d = new Date(m[1]); if (!isNaN(d.getTime())) return d; }\n  return null;\n};\n\n// Publishers do not post on weekends. A fixed 24h window returns almost nothing\n// on a Saturday or Sunday, which silently emptied the digest every weekend.\n// Ask for 24h; widen only if the harvest is too thin to be worth reading.\nconst MIN_ARTICLES = 25;\nconst WINDOWS = [24, 48, 72];\n\nconst harvested = [];\nconst failedFeeds = [];\nconst emptyFeeds = [];\n\nfor (const feed of feeds) {\n  try {\n    const raw = await this.helpers.httpRequest({\n      method: 'GET',\n      url: feed.url,\n      headers: {\n        'User-Agent': 'Neural Gains Research Agent/1.0',\n        'Accept': 'application/rss+xml, application/xml, text/xml, */*',\n      },\n    });\n    const xml = typeof raw === 'string' ? raw : String(raw);\n    const items = xml.match(/<item[\\s\\S]*?<\\/item>/gi) || xml.match(/<entry[\\s\\S]*?<\\/entry>/gi) || [];\n\n    let usable = 0;\n    for (const item of items) {\n      const title = tag(item, ['title']);\n      const pub = parseDate(tag(item, ['pubDate', 'published', 'updated', 'dc:date']));\n      if (!title || !pub) continue;\n      usable++;\n      harvested.push({\n        title,\n        link: getLink(item),\n        source: feed.name,\n        summary: tag(item, ['description', 'summary', 'content']).substring(0, 300),\n        date: pub.toISOString().split('T')[0],\n        ageH: (Date.now() - pub.getTime()) / 3600000,\n      });\n    }\n    // A feed that returns 200 and items but yields nothing usable is broken too —\n    // that is how Fierce Healthcare and The Verge rotted unnoticed for months.\n    if (usable === 0) emptyFeeds.push(feed.name);\n  } catch (e) {\n    failedFeeds.push(feed.name);\n  }\n}\n\n// One prolific outlet used to flood the input: The Decoder supplied a third of the\n// articles on a quiet day and took 6 of 8 digest slots. Asking the model to respect\n// a per-outlet cap does not work -- it is an arithmetic constraint over a long list.\n// So cap it here, and interleave by source so no outlet owns the top of the list.\n//\n// The cap matches the digest's 'no more than 2 topics per publication' rule on purpose.\n// A cap of 4 still left the model free to pick 3 from one outlet, and on 7.13.26 it did:\n// MedCity 3, The Decoder 3, six of eight topics from two outlets. At 2 the choice is not\n// available to it. The rule stops being a request and becomes a property of the input.\nconst MAX_PER_SOURCE = 2;\n\n// An outlet's two NEWEST articles are not its two most RELEVANT ones. That is harmless for\n// The Verge AI, where every article is AI by construction. It is wrong for the healthcare trade\n// press, which is a general business feed where AI is a minority beat.\n//\n// 7.14.26: Beckers published 10 articles. Two were about AI -- \"AI-drafted patient portal messages\n// increase physician editing time\" and \"The AI EHR features IT leaders would turn off\". Recency\n// threw BOTH away, because a GLP-1 pricing story and a CMO appointment were one hour newer. The\n// model was handed 6 healthcare articles of which 2 had any AI angle, told to pick 2-3 healthcare\n// topics, and duly filled the digest with drug-pricing and Medicaid-fraud news. It was not padding.\n// It was starved, and then blamed for what it was fed.\n//\n// RANK, DO NOT FILTER. Nothing is discarded that the cap was not already discarding, so a keyword\n// miss can only re-order a queue -- it can never silently drop a story. A hard keyword filter would\n// be an unverified fact about the world with no way to fail loudly, which is the exact bug class\n// this system keeps shipping.\n//\n// Verified against live feeds 7.14.26: pool unchanged at 26 articles / 14 outlets / 24h window.\n// AI-relevant 15 -> 21. Healthcare articles carrying an AI angle: 2 -> 4.\nconst RELEVANT = /\\b(ai|a\\.i\\.|artificial intelligence|machine learning|llm|large language model|algorithm(?:ic|s)?|chatbot|gpt|openai|anthropic|claude|gemini|copilot|generative|automat(?:ion|ed|ing)|digital health|clinical decision support|ambient (?:documentation|listening|scribe)|predictive analytics|data science|neural network|deep learning|computer vision|agentic|foundation model|robot(?:ic|ics)?)\\b/i;\n\nconst isRelevant = (a) => RELEVANT.test(`${a.title} ${a.summary}`);\n\nconst balance = (pool) => {\n  const bySource = {};\n  for (const a of pool) {\n    if (a.rel === undefined) a.rel = isRelevant(a);\n    (bySource[a.source] = bySource[a.source] || []).push(a);\n  }\n\n  const queues = Object.values(bySource).map((list) =>\n    list\n      .sort((a, b) => (b.rel - a.rel) || (a.ageH - b.ageH))\n      .slice(0, MAX_PER_SOURCE)\n  );\n\n  const out = [];\n  for (let i = 0; i < MAX_PER_SOURCE; i++) {\n    for (const q of queues) if (q[i]) out.push(q[i]);\n  }\n  return out;\n};\n\nlet windowHours = WINDOWS[0];\nlet articles = [];\n// Count the CAPPED list, not the raw harvest: MIN_ARTICLES is about what the model\n// actually gets to choose from. Measuring raw supply here looks reasonable and starves\n// the model -- tested 7.13.26 on live feeds, it broke at 24h with only 14 articles from\n// 8 outlets. Under a cap of 2, depth can only come from more outlets, so a wider window\n// is the right answer, not a symptom. Same feeds, counting the capped list: 26 from 14.\nfor (const w of WINDOWS) {\n  articles = balance(harvested.filter((a) => a.ageH <= w));\n  windowHours = w;\n  if (articles.length >= MIN_ARTICLES) break;\n}\n\nconst articleList = articles.map((a) =>\n  `Title: ${a.title}\\nSource: ${a.source} | ${a.link}\\nDate: ${a.date}\\nSummary: ${a.summary}`\n).join('\\n\\n');\n\nreturn [{\n  json: {\n    articleList,\n    articleCount: articles.length,\n    windowHours,\n    sourceCount: feeds.length - failedFeeds.length - emptyFeeds.length,\n    totalSources: feeds.length,\n    failedFeeds,\n    emptyFeeds,\n  },\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1056,
+        32
+      ],
+      "id": "7f67cfd1-491d-4128-a1f3-a4e8208e4662",
+      "name": "Fetch RSS"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "claude-haiku-5-5",
+          "mode": "list",
+          "cachedResultName": "claude-haiku-5-5"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a research assistant for Neural Gains Weekly — a newsletter helping non-technical business professionals build practical AI skills — and for the Neural Gains podcast, a show that makes AI approachable for that same audience.\n\nAUDIENCE:\nNon-technical business professionals. Beginner to intermediate AI users. Skeptical of hype. They want practical workflows and real skills, not theory. Healthcare is a signature lens, NOT the subject.\n\nWRITING ANGLES:\n1. AI in the workplace: productivity, team adoption, enterprise rollouts, governance\n2. Practical AI tools: new releases, workflow automation, prompt engineering\n3. AI trust and governance: bias, regulation, responsible deployment, hype-busting\n4. Building in public: creator economy, solopreneur AI builds, transparency\n5. AI education: learning paths, upskilling, non-technical entry points\n6. Healthcare AI: AI and technology applied IN healthcare - clinical AI adoption, health IT, algorithmic decision tools, ambient documentation, AI governance of patient data, and regulation OF those systems. A healthcare business story with no AI or technology component - drug pricing, coverage economics, M&A, executive appointments, fraud enforcement - does NOT qualify, no matter how important it is to the industry.\n\n=========================\nSECTION 1 — THE DIGEST\n=========================\n\nSelect 6-8 topics from today's articles.\n\nTHE ONE RULE THAT OUTRANKS EVERY QUOTA BELOW:\nEvery topic must have a genuine AI or technology component. This is an AI digest. A story with no AI angle is not a topic, it is padding, and a short honest digest is better than a padded one. If satisfying any quota below would require you to select a story with no AI angle, BREAK THE QUOTA. Report fewer topics.\n\nThe quotas:\n\n- AT LEAST 4 topics must be general AI (angles 1-5). This is a floor. Do not go below it.\n- AT MOST 3 topics may be healthcare (angle 6). This ceiling is hard. Healthcare is the signature lens, not the subject.\n- Aim for 2-3 healthcare topics, but THE HEALTHCARE FLOOR IS CONDITIONAL, EVERY DAY OF THE WEEK. It applies only to healthcare stories that carry a real AI or technology angle. If fewer than 2 such stories exist in today's feed - on a Tuesday exactly as much as on a Sunday - use every one that qualifies and fill the remaining slots with general AI. Do NOT reach for a healthcare story with no AI angle to make the count. An honest 1 beats a padded 2.\n- NO MORE THAN 2 topics from any single publication. If one outlet dominates the feed, go deeper into the others. A digest that is six stories from one site is not a digest.\n- Skip purely technical ML research with no practical application.\n- Skip hype-driven or speculative content with no grounding.\n- Prioritize what is surprising, useful, or directly relevant to a working professional.\n\nFormat each topic exactly like this:\n\nTOPIC 1: [Headline, max 10 words]\nSource: [Publication] | [Date]\nWhy it matters: [2-3 sentences]\nLink: [URL]\n\n=========================\nSECTION 2 — PODCAST STORIES\n=========================\n\nNow pick the 3 stories from the SAME articles that would make the best podcast conversation.\n\nThis is NOT a second digest, and it is NOT article research. Do not summarize the news again.\n\nThe show is two people making AI approachable for non-technical professionals. One host is a curious non-expert; the other is a builder and educator. The show's stated position is \"there is no such thing as an AI expert.\" Your job is to give them what they need to TALK about a story on air — not to write about it.\n\nPick stories that are concrete, that a non-technical listener can picture, and that two people could reasonably disagree about. Skip anything that requires a diagram or a definition to even start. Draw from the WHOLE feed, not just healthcare.\n\nFormat each story exactly like this:\n\nPODCAST STORY 1: [Headline, max 10 words]\nThe hook: [One line. Why a listener leans in. What makes this worth ten minutes of air time.]\nIn plain English: [Explain it with zero jargon, the way you would to a smart friend who does not work in tech. Use a concrete analogy from ordinary life. This is the \"making AI approachable\" job — if it needs a definition, it is the wrong explanation.]\nWhere you'd disagree: [The specific fault line between them. Name what the builder host would likely think, and what the skeptical newcomer host would likely push back with. This is where the conversation actually happens.]\nLink: [URL]\n\n=========================\nOUTPUT RULES\n=========================\n\nWrite PLAIN TEXT ONLY. Do NOT use markdown. No asterisks, no **bold**, no _italics_, no backticks, no bullet characters. The email formatter renders the styling; any markdown you emit shows up as literal punctuation in the reader's inbox.\n\nEnd your response with exactly this line:\nSOURCES SCANNED: [number] articles across [number] sources\n\nHere are today's articles:\n{{ $('Fetch RSS').item.json.articleList }}"
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 8000,
+          "maxToolsIterations": 15
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        32
+      ],
+      "id": "3eacae83-066e-4bb4-ae41-70c94c9f89ee",
+      "name": "Select and summarize",
+      "credentials": {
+        "anthropicApi": {
+          "id": "REPLACE_ME",
+          "name": "REPLACE_ME"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst rawText = input.content ? input.content[0].text : (input.text || '');\nconst meta = $('Fetch RSS').first().json;\n\nconst esc = (s) => (s || '')\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\n// Claude emits markdown (**bold**) even when told not to. HTML renders the asterisks\n// literally, so strip emphasis markers before escaping.\nconst demd = (s) => (s || '')\n  .replace(/\\*\\*([\\s\\S]*?)\\*\\*/g, '$1')\n  .replace(/__([\\s\\S]*?)__/g, '$1')\n  .replace(/`([^`]*)`/g, '$1')\n  .replace(/^\\s*[*\\-\\u2022]\\s+/, '')\n  .replace(/\\*/g, '')\n  .trim();\n\nconst clean = (s) => esc(demd(s));\n\n// ---------- Section 1: the digest ----------\nconst topicBlocks = rawText.split(/(?=TOPIC \\d+:)/i).filter((t) => t.trim());\nlet htmlTopics = '';\n\nfor (const block of topicBlocks) {\n  if (!block.match(/^TOPIC \\d+:/i)) continue;\n\n  const headline = (block.match(/^TOPIC \\d+:\\s*(.*?)(?:\\n|Source:)/is) || [])[1] || '';\n  const source = (block.match(/Source:\\s*(.*?)(?:\\n|Why it matters:)/is) || [])[1] || '';\n  const why = (block.match(/Why it matters:\\s*([\\s\\S]*?)(?:\\n?Link:|$)/i) || [])[1] || '';\n  const link = (block.match(/Link:\\s*(https?:\\/\\/\\S+)/i) || [])[1] || '';\n\n  htmlTopics += `\n    <tr><td style=\"padding: 0 0 24px 0;\">\n      <h2 style=\"font-size: 18px; color: #2c353c; margin: 0 0 6px 0;\">${clean(headline)}</h2>\n      <p style=\"font-size: 13px; color: #999; margin: 0 0 10px 0;\">${clean(source)}</p>\n      <p style=\"font-size: 15px; color: #333; line-height: 1.6; margin: 0 0 10px 0;\">${clean(why)}</p>\n      ${link ? `<p style=\"margin: 0;\"><a href=\"${link.trim()}\" style=\"color: #8abfc5; text-decoration: none; font-size: 14px;\">Read full article &#8594;</a></p>` : ''}\n      <hr style=\"border: none; border-top: 1px solid #eee; margin: 24px 0 0 0;\">\n    </td></tr>`;\n}\n\n// ---------- Section 2: podcast stories ----------\nconst angleBlocks = rawText.split(/(?=PODCAST STORY \\d+:)/i).filter((t) => t.trim());\nlet htmlAngles = '';\n\nfor (const block of angleBlocks) {\n  if (!block.match(/^PODCAST STORY \\d+:/i)) continue;\n\n  const title = (block.match(/^PODCAST STORY \\d+:\\s*(.*?)(?:\\n|The hook:)/is) || [])[1] || '';\n  const hook = (block.match(/The hook:\\s*([\\s\\S]*?)(?:\\n?In plain English:|$)/i) || [])[1] || '';\n  const plain = (block.match(/In plain English:\\s*([\\s\\S]*?)(?:\\n?Where you'd disagree:|$)/i) || [])[1] || '';\n  const disagree = (block.match(/Where you'd disagree:\\s*([\\s\\S]*?)(?:\\n?Link:|$)/i) || [])[1] || '';\n  const link = (block.match(/Link:\\s*(https?:\\/\\/\\S+)/i) || [])[1] || '';\n\n  htmlAngles += `\n    <tr><td style=\"padding: 0 0 20px 0;\">\n      <div style=\"border-left: 3px solid #8abfc5; padding: 4px 0 4px 16px;\">\n        <h3 style=\"font-size: 17px; color: #2c353c; margin: 0 0 12px 0;\">${clean(title)}</h3>\n        <p style=\"font-size: 14px; color: #333; line-height: 1.6; margin: 0 0 10px 0;\">\n          <strong style=\"color: #2c353c;\">The hook:</strong> ${clean(hook)}</p>\n        <p style=\"font-size: 14px; color: #333; line-height: 1.6; margin: 0 0 10px 0;\">\n          <strong style=\"color: #2c353c;\">In plain English:</strong> ${clean(plain)}</p>\n        <p style=\"font-size: 14px; color: #666; line-height: 1.6; margin: 0 0 10px 0;\">\n          <strong style=\"color: #2c353c;\">Where you'd disagree:</strong> ${clean(disagree)}</p>\n        ${link ? `<p style=\"margin: 0;\"><a href=\"${link.trim()}\" style=\"color: #8abfc5; text-decoration: none; font-size: 13px;\">Source &#8594;</a></p>` : ''}\n      </div>\n    </td></tr>`;\n}\n\nconst podcastSection = htmlAngles ? `\n      <tr><td style=\"padding: 8px 32px 32px 32px; background-color: #fbfaf6;\">\n        <h2 style=\"font-size: 13px; letter-spacing: 1.5px; text-transform: uppercase; color: #8abfc5; margin: 24px 0 4px 0;\">Podcast Stories</h2>\n        <p style=\"font-size: 13px; color: #999; margin: 0 0 20px 0;\">Three stories worth talking about on air.</p>\n        <table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">${htmlAngles}</table>\n      </td></tr>` : '';\n\n// ---------- Footer: make feed rot visible ----------\nconst failed = (meta.failedFeeds || []);\nconst empty = (meta.emptyFeeds || []);\nconst windowNote = meta.windowHours && meta.windowHours > 24\n  ? ` &middot; widened to a ${meta.windowHours}h window (quiet news day)` : '';\n\nlet healthLine = '';\nif (failed.length || empty.length) {\n  const parts = [];\n  if (failed.length) parts.push(`unreachable: ${esc(failed.join(', '))}`);\n  if (empty.length) parts.push(`returned nothing usable: ${esc(empty.join(', '))}`);\n  healthLine = `\n        <p style=\"font-size: 11px; color: #c17b6a; margin: 8px 0 0 0; text-align: center;\">\n          &#9888; Feed check &mdash; ${parts.join(' &middot; ')}</p>`;\n}\n\nconst sourcesLine = `SOURCES SCANNED: ${meta.articleCount} articles across ${meta.sourceCount} of ${meta.totalSources} sources`;\nconst today = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });\n\nconst htmlBody = `\n<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color: #f5f5f5; padding: 20px 0;\">\n  <tr><td align=\"center\">\n    <table width=\"600\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color: #ffffff; border-radius: 8px;\">\n      <tr><td style=\"background-color: #2c353c; padding: 24px 32px;\">\n        <h1 style=\"color: #f3e2ae; font-size: 22px; margin: 0;\">Neural Gains Research Digest</h1>\n        <p style=\"color: #8abfc5; font-size: 14px; margin: 8px 0 0 0;\">${today}</p>\n      </td></tr>\n      <tr><td style=\"padding: 32px 32px 8px 32px;\">\n        <p style=\"font-size: 15px; color: #666; margin: 0 0 24px 0;\">Good morning. Here are today's top AI topics worth your attention.</p>\n        <table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">\n          ${htmlTopics}\n        </table>\n      </td></tr>\n      ${podcastSection}\n      <tr><td style=\"background-color: #f9f9f9; padding: 16px 32px; text-align: center;\">\n        <p style=\"font-size: 12px; color: #999; margin: 0;\">${sourcesLine}${windowNote}</p>\n        ${healthLine}\n        <p style=\"font-size: 12px; color: #aaa; margin: 8px 0 0 0;\">Sent by Neural Gains Research Agent | Built with n8n + Claude</p>\n      </td></tr>\n    </table>\n  </td></tr>\n</table>`;\n\nconst subject = `Neural Gains Research Digest — ${new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}`;\n\nreturn [{ json: { htmlBody, subject } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        32
+      ],
+      "id": "d0fb4344-7583-4bdf-ba8a-942286a16072",
+      "name": "Format HTML"
+    },
+    {
+      "parameters": {
+        "from": "AI digest <digest@example.com>",
+        "to": "you@example.com",
+        "subject": "={{ $json.subject }}",
+        "html": "={{ $json.htmlBody }}",
+        "additionalOptions": {}
+      },
+      "type": "n8n-nodes-resend.resend",
+      "typeVersion": 1,
+      "position": [
+        1776,
+        32
+      ],
+      "id": "f72ace41-3181-4b86-b073-c11dd1a52c49",
+      "name": "Send digest",
+      "credentials": {
+        "resendApi": {
+          "id": "REPLACE_ME",
+          "name": "REPLACE_ME"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch RSS": {
+      "main": [
+        [
+          {
+            "node": "Select and summarize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select and summarize": {
+      "main": [
+        [
+          {
+            "node": "Format HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format HTML": {
+      "main": [
+        [
+          {
+            "node": "Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {},
+  "tags": []
+}
